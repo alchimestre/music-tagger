@@ -58,11 +58,10 @@ class TestIdsAndEncoding(unittest.TestCase):
             self.assertEqual(rbtag.new_id(used), "100000001")
         self.assertIn("100000001", used)
 
-    def test_bitshift_round_trip(self):
+    def test_bitshift_signed_form(self):
         # rekordbox stores unsigned tag/playlist ids as signed 32-bit values in smart playlists
-        for value in (3311044921, 1601472755, 1733455448, 184006190, 2**31):
-            self.assertEqual(rbtag.right_bitshift(rbtag.left_bitshift(value)), value)
         self.assertEqual(rbtag.left_bitshift(3311044921), -983922375)
+        self.assertEqual(rbtag.left_bitshift(2**32 - 1), -1)
 
     def test_bitshift_keeps_low_ids_positive(self):
         # observed in a real library: playlist 498487854 stores Id="498487854"
@@ -134,19 +133,22 @@ class TestValidation(unittest.TestCase):
         self.tax = rbtag.load_taxonomy(write_taxonomy())
 
     def test_accepts_a_clean_verdict(self):
-        self.assertEqual(rbtag.validate_verdict("1", verdict(), "Techno", self.tax), "")
+        self.assertEqual(rbtag.validate_verdict(verdict(), self.tax), "")
 
     def test_rejects_unknown_tier2(self):
         bad = verdict(tier2="Neurofunk")
-        self.assertIn("vocabulary", rbtag.validate_verdict("1", bad, "Techno", self.tax))
+        self.assertIn("vocabulary", rbtag.validate_verdict(bad, self.tax))
 
     def test_rejects_tier3_that_is_a_tier2_name(self):
         bad = verdict(tier3="Hard Techno")
-        self.assertIn("repeats a tier2", rbtag.validate_verdict("1", bad, "Techno", self.tax))
+        self.assertIn("repeats a tier2", rbtag.validate_verdict(bad, self.tax))
+
+    def test_rejects_a_case_duplicate_of_a_niche(self):
+        bad = verdict(tier3="PROPOSE: hypnotic tool")
+        self.assertIn("case-duplicates", rbtag.validate_verdict(bad, self.tax))
 
     def test_allows_a_proposed_niche(self):
-        self.assertEqual(rbtag.validate_verdict("1", verdict(tier3="PROPOSE: Tekno / Free Party"),
-                                                "Techno", self.tax), "")
+        self.assertEqual(rbtag.validate_verdict(verdict(tier3="PROPOSE: Tekno / Free Party"), self.tax), "")
 
 
 class TestNormalisation(unittest.TestCase):
@@ -338,6 +340,25 @@ class TestRekeyTable(unittest.TestCase):
             with self.assertRaises(sqlalchemy.exc.OperationalError):
                 rbtag.rekey_table(con, "djmdGenre", [("a-uuid", "House")], set())
         self.assertEqual(self.rows("select ID from djmdGenre"), [("a-uuid",)])
+
+
+@unittest.skipUnless(sqlalchemy, "sqlalchemy not installed")
+class TestBuildTagColumns(unittest.TestCase):
+    def test_a_name_listed_by_two_families_becomes_one_tag(self):
+        tax = {"groups": [{"tier2": {"Shared": "", "Only A": ""}, "tier3": ["Niche"]},
+                          {"tier2": {"Shared": ""}, "tier3": ["Niche"]}]}
+        results = {"1": verdict(tier2="Shared", tier3="Niche"), "2": verdict(tier2="Only A")}
+        engine = sqlalchemy.create_engine("sqlite://")
+        with engine.connect() as con:
+            con.exec_driver_sql("create table djmdMyTag (ID,Seq,Name,Attribute,ParentID,UUID,rb_data_status,"
+                                "rb_local_data_status,rb_local_deleted,rb_local_synced,usn,rb_local_usn,"
+                                "created_at,updated_at)")
+            con.exec_driver_sql("insert into djmdMyTag (ID,Seq,Name,Attribute,ParentID) values ('9',1,'Genre',1,'root')")
+            ctx = {"used": set(), "now": "now", "usn": 1}
+            tag_id = rbtag.build_tag_columns(con, results, tax, ctx)
+            tags = con.exec_driver_sql("select ID, Name from djmdMyTag where Attribute=0").fetchall()
+        self.assertEqual(sorted(name for _, name in tags), ["Niche", "Only A", "Shared"])
+        self.assertEqual(tag_id[("tier2", "Shared")], next(i for i, name in tags if name == "Shared"))
 
 
 if __name__ == "__main__":

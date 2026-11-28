@@ -1,8 +1,8 @@
 {
   "_design": {
     "tier1": "rekordbox Genre field - 15 general families. Single value, native to rekordbox browser/CDJ export.",
-    "tier2": "My Tag column 'Subgenre' - one per track. Flat list, globally unique names.",
-    "tier3": "My Tag column 'Niche' - zero or one per track, only when it adds real information. Flat list, globally unique names.",
+    "tier2": "My Tag column 'Subgenre' - one per track. One tag per name, so a name listed by two families is the same tag.",
+    "tier3": "My Tag column 'Niche' - zero or one per track, only when it adds real information. One tag per name, so a name listed by two families is the same tag.",
     "rule": "tags per track = 1 (tier1) + 1 (tier2) + 0..1 (tier3) = 2 or 3.",
     "from": "rekordbox Genre values seen on import, each routed to one family. A value maps once; a family name maps to itself. An unmapped value lands in the Unmapped slice, which offers the full tier2 and tier3 vocabulary.",
     "normalisation": "tier2/tier3 names must not collide with each other; identical albums get their majority verdict."

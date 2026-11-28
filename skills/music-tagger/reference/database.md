@@ -27,6 +27,8 @@ Every `djmd*` row carries: `rb_data_status=0`, `rb_local_data_status=0`, `rb_loc
 
 ## Write order for a typology
 
+`rbtag.py apply --apply` runs steps 2–7 in one transaction: a failure leaves the library as it was.
+
 1. Quit the app. Copy `master.db` to `backup_pre_<change>_<timestamp>/master.db` beside the library.
 2. Wipe any previous build of the columns you own — link rows first, then the tag rows, then the columns:
 

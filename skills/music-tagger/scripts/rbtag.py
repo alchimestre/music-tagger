@@ -40,6 +40,8 @@ COLUMNS = ("Subgenre", "Niche")
 UTF = "%Y-%m-%d %H:%M:%S.%f"
 LASTFM_API = "https://ws.audioscrobbler.com/2.0/"
 LASTFM_RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+PROPOSE_PREFIX = "PROPOSE:"
+ALBUM_MAJORITY = 0.6
 
 
 # --------------------------------------------------------------------------- pure helpers
@@ -60,10 +62,6 @@ def new_id(used: set) -> str:
 def left_bitshift(x: int, nbit: int = 32) -> int:
     """Unsigned id -> the signed form rekordbox stores in smart playlist XML; low ids stay positive."""
     return x - 2 ** nbit if x >= 2 ** (nbit - 1) else x
-
-
-def right_bitshift(x: int, nbit: int = 32) -> int:
-    return x + 2 ** nbit if x < 0 else x
 
 
 def lastfm_key(name: str) -> str:
@@ -198,21 +196,27 @@ def slice_menu(tax: dict, family: str) -> tuple[dict, list]:
     return group["tier2"], group["tier3"]
 
 
-def validate_verdict(cid, r, track_family, tax) -> str:
+def validate_verdict(r, tax) -> str:
     """Return a problem string, or '' when the verdict is usable."""
     if r["tier1"] not in tax["menu"]:
         return f"unknown tier1 {r['tier1']!r}"
     if r["tier2"] not in tax["tier2_all"]:
         return f"tier2 {r['tier2']!r} outside the vocabulary"
-    t3 = (r.get("tier3") or "").strip() or None
+    t3 = proposed_name(r.get("tier3"))
     if t3:
-        if t3.startswith("PROPOSE:"):
-            t3 = t3[8:].strip()
         if t3 in tax["tier2_all"]:
             return f"tier3 {t3!r} repeats a tier2 name"
         if t3.lower() in {x.lower() for x in tax["tier3_all"]} and t3 not in tax["tier3_all"]:
             return f"tier3 {t3!r} case-duplicates a menu name"
     return ""
+
+
+def proposed_name(raw) -> str | None:
+    """A tier3 value with any `PROPOSE:` prefix and surrounding space removed; None when empty."""
+    name = (raw or "").strip()
+    if name.startswith(PROPOSE_PREFIX):
+        name = name[len(PROPOSE_PREFIX):].strip()
+    return name or None
 
 
 def normalise_verdicts(verdicts: dict, tracks: dict, tax: dict, merges: dict = None):
@@ -225,13 +229,12 @@ def normalise_verdicts(verdicts: dict, tracks: dict, tax: dict, merges: dict = N
         if cid not in tracks:
             problems.append(f"{cid}: unknown track id")
             continue
-        problem = validate_verdict(cid, r, fam.get(cid), tax)
+        problem = validate_verdict(r, tax)
         if problem:
             problems.append(f"{cid}: {problem}")
             continue
-        t3 = (r.get("tier3") or "").strip() or None
+        t3 = proposed_name(r.get("tier3"))
         if t3:
-            t3 = t3[8:].strip() if t3.startswith("PROPOSE:") else t3
             t3 = " ".join(w.capitalize() if w.islower() else w for w in t3.split())
             t3 = merges.get(t3, t3)
         if r["tier1"] == fam.get(cid) and r["tier2"] not in tax["menu"][r["tier1"]]["tier2"]:
@@ -253,7 +256,7 @@ def normalise_verdicts(verdicts: dict, tracks: dict, tax: dict, merges: dict = N
             continue
         for key in ("tier2", "tier3"):
             top, n = Counter(out[i][key] for i in ids).most_common(1)[0]
-            if top and n / len(ids) >= 0.6:
+            if top and n / len(ids) >= ALBUM_MAJORITY:
                 for i in ids:
                     if out[i][key] != top:
                         out[i][key] = top
@@ -531,15 +534,33 @@ def cmd_slices(args):
 
 
 def cmd_apply(args):
-    from sqlalchemy import text
     tax = load_taxonomy(args.taxonomy)
     with open(args.tracks) as fh:
         tracks = json.load(fh)
-    if tracks is None:
-        sys.exit("--tracks <dump.json> is required (rbtag.py dump)")
+    verdicts = load_verdicts(args.verdicts)
+    merges = dict(m.split("=", 1) for m in args.merge)
+    results, problems, warnings, fixed = normalise_verdicts(verdicts, tracks, tax, merges)
+    report_verdicts(results, problems, warnings, fixed, len(tracks))
+    if problems and args.apply:
+        sys.exit("refusing to write with validation problems")
+    if not args.apply:
+        print("dry run; pass --apply to write")
+        return
 
+    require_stopped()
+    print("backup ->", backup("typology", args.db))
+    db = connect(args.db)
+    with db.engine.connect() as con:
+        write_typology(con, results, tax)
+        con.commit()
+    audit_dir = Path(args.audit_dir) if args.audit_dir else db_file(args.db).parent
+    print("audit ->", write_audit(audit_dir, results, tracks))
+    cmd_verify(argparse.Namespace(db=args.db))
+
+
+def load_verdicts(verdict_dir) -> dict:
     verdicts, unusable = {}, []
-    for path in sorted(glob.glob(str(Path(args.verdicts) / "*.json"))):
+    for path in sorted(glob.glob(str(Path(verdict_dir) / "*.json"))):
         with open(path) as fh:
             for n, r in enumerate(json.load(fh)["results"]):
                 cid = str(r.get("id") or "")
@@ -549,9 +570,11 @@ def cmd_apply(args):
                 verdicts[cid] = r
     if unusable:
         sys.exit("every result needs an id:\n  " + "\n  ".join(unusable[:10]))
-    merges = dict(m.split("=", 1) for m in args.merge)
-    results, problems, warnings, fixed = normalise_verdicts(verdicts, tracks, tax, merges)
-    print(f"verdicts {len(results)}/{len(tracks)} | album normalised {fixed} | "
+    return verdicts
+
+
+def report_verdicts(results, problems, warnings, fixed, track_count):
+    print(f"verdicts {len(results)}/{track_count} | album normalised {fixed} | "
           f"tier1 moves {sum(1 for r in results.values() if r['moved'])}")
     if warnings:
         print(f"warnings ({len(warnings)}):")
@@ -561,116 +584,123 @@ def cmd_apply(args):
         print(f"PROBLEMS ({len(problems)}):")
         for p in problems[:20]:
             print("   ", p)
-        if args.apply:
-            sys.exit("refusing to write with validation problems")
     t3 = Counter(r["tier3"] for r in results.values() if r["tier3"])
     print(f"tier2 values: {len({r['tier2'] for r in results.values()})} | "
           f"tier3 coverage: {sum(1 for r in results.values() if r['tier3'])} "
           f"({len({*t3})} distinct names)")
-    if not args.apply:
-        print("dry run; pass --apply to write")
-        return
 
-    require_stopped()
-    print("backup ->", backup("typology", args.db))
-    db = connect(args.db)
-    now = stamp()
-    with db.engine.connect() as con:
-        used = used_ids(con)
-        usn = con.execute(text("select max(rb_local_usn) from djmdContent")).scalar() + 1
-        seq0 = con.execute(text("select max(Seq) from djmdMyTag where ParentID='root'")).scalar()
 
-        for name in COLUMNS:                                   # wipe our own previous build
-            cols = [r[0] for r in con.execute(text(
-                "select ID from djmdMyTag where Name=:n and ParentID='root'"), {"n": name}).fetchall()]
-            for col in cols:
-                con.execute(text("delete from djmdSongMyTag where MyTagID in "
-                                 "(select ID from djmdMyTag where ParentID=:c or ID=:c)"), {"c": col})
-                con.execute(text("delete from djmdMyTag where ParentID=:c"), {"c": col})
-                con.execute(text("delete from djmdMyTag where ID=:c"), {"c": col})
-        con.commit()
+def write_typology(con, results, tax):
+    """Every write of an apply run; the caller commits once, so a failure leaves the library untouched."""
+    from sqlalchemy import text
+    ctx = {"used": used_ids(con), "now": stamp(),
+           "usn": con.execute(text("select max(rb_local_usn) from djmdContent")).scalar() + 1}
+    drop_tag_columns(con)
+    tag_id = build_tag_columns(con, results, tax, ctx)
+    link_tracks(con, results, tag_id, ctx)
+    remap_genres(con, results, tax, ctx)
+    patch_smartlists(con, tax, ctx["now"])
+    orphans = con.execute(text("""select ID,Name from djmdGenre where ID not in
+        (select distinct GenreID from djmdContent where GenreID is not null and rb_local_deleted=0)""")).fetchall()
+    for oid, _ in orphans:
+        con.execute(text("delete from djmdGenre where ID=:g"), {"g": oid})
+    print(f"  dropped {len(orphans)} unreferenced genre rows")
 
-        tag_id = {}
-        for offset, col in enumerate(COLUMNS, start=1):
-            col_id = new_id(used)
-            con.execute(text("""insert into djmdMyTag (ID,Seq,Name,Attribute,ParentID,UUID,rb_data_status,
-                rb_local_data_status,rb_local_deleted,rb_local_synced,usn,rb_local_usn,created_at,updated_at)
-                values (:id,:seq,:name,1,'root',:uuid,0,0,0,0,null,:usn,:now,:now)"""),
-                {"id": col_id, "seq": seq0 + offset, "name": col, "uuid": str(uuid.uuid4()),
-                 "usn": usn, "now": now})
-            usn += 1
-            key = "tier2" if col == "Subgenre" else "tier3"
-            wanted = {r[key] for r in results.values() if r[key]}
-            order = [v for g in tax["groups"] for v in g[key] if v in wanted]
-            values = order + sorted(wanted - set(order))
-            for i, name in enumerate(values, start=1):
-                tid = new_id(used)
-                con.execute(text("""insert into djmdMyTag (ID,Seq,Name,Attribute,ParentID,UUID,rb_data_status,
-                    rb_local_data_status,rb_local_deleted,rb_local_synced,usn,rb_local_usn,created_at,updated_at)
-                    values (:id,:seq,:name,0,:parent,:uuid,0,0,0,0,null,:usn,:now,:now)"""),
-                    {"id": tid, "seq": i, "name": name, "parent": col_id, "uuid": str(uuid.uuid4()),
-                     "usn": usn, "now": now})
-                usn += 1
-                tag_id[(key, name)] = tid
-        con.commit()
 
-        for cid, r in results.items():
-            for key in ("tier2", "tier3"):
-                if r[key]:
-                    con.execute(text("""insert into djmdSongMyTag (ID,MyTagID,ContentID,TrackNo,UUID,
-                        rb_data_status,rb_local_data_status,rb_local_deleted,rb_local_synced,usn,
-                        rb_local_usn,created_at,updated_at)
-                        values (:id,:tag,:content,0,:id,0,0,0,0,null,:usn,:now,:now)"""),
-                        {"id": str(uuid.uuid4()), "tag": tag_id[(key, r[key])], "content": cid,
-                         "usn": usn, "now": now})
-                    usn += 1
-        con.commit()
+def next_usn(ctx) -> int:
+    ctx["usn"] += 1
+    return ctx["usn"] - 1
 
-        gid = {r[1]: str(r[0]) for r in con.execute(text("select ID, Name from djmdGenre")).fetchall()}
-        for name in tax["tier1"]:
-            if name not in gid:
-                new = new_id(used)
-                con.execute(text("""insert into djmdGenre (ID,Name,UUID,rb_data_status,rb_local_data_status,
-                    rb_local_deleted,rb_local_synced,usn,rb_local_usn,created_at,updated_at)
-                    values (:id,:name,:uuid,0,0,0,0,null,:usn,:now,:now)"""),
-                    {"id": new, "name": name, "uuid": str(uuid.uuid4()), "usn": usn, "now": now})
-                usn += 1
-                gid[name] = new
-        con.commit()
-        for cid, r in results.items():
-            con.execute(text("update djmdContent set GenreID=:g, updated_at=:now where ID=:id"),
-                        {"g": gid[r["tier1"]], "id": cid, "now": now})
-        con.commit()
 
-        rename = {src: fam for src, fam in tax["from"].items() if src != fam}
-        for pid, name, smart in con.execute(text(
-                "select ID,Name,SmartList from djmdPlaylist where SmartList is not null")).fetchall():
-            new_smart = remap_genre_refs(smart, rename)
-            if new_smart != smart:
-                con.execute(text("update djmdPlaylist set SmartList=:s, updated_at=:now where ID=:p"),
-                            {"s": new_smart, "now": now, "p": pid})
-                print(f"  smart playlist {name!r}: genre reference remapped")
-        con.commit()
+def drop_tag_columns(con):
+    """Wipe our own previous build: the two columns, their tags and the tag links."""
+    from sqlalchemy import text
+    for name in COLUMNS:
+        cols = [r[0] for r in con.execute(text(
+            "select ID from djmdMyTag where Name=:n and ParentID='root'"), {"n": name}).fetchall()]
+        for col in cols:
+            con.execute(text("delete from djmdSongMyTag where MyTagID in "
+                             "(select ID from djmdMyTag where ParentID=:c or ID=:c)"), {"c": col})
+            con.execute(text("delete from djmdMyTag where ParentID=:c"), {"c": col})
+            con.execute(text("delete from djmdMyTag where ID=:c"), {"c": col})
 
-        orphans = con.execute(text("""select ID,Name from djmdGenre where ID not in
-            (select distinct GenreID from djmdContent where GenreID is not null and rb_local_deleted=0)""")).fetchall()
-        for oid, name in orphans:
-            con.execute(text("delete from djmdGenre where ID=:g"), {"g": oid})
-        con.commit()
-        print(f"  dropped {len(orphans)} unreferenced genre rows")
 
-        audit_dir = Path(args.audit_dir) if args.audit_dir else db_file(args.db).parent
-        path = audit_dir / f"tag_typology_{datetime.now():%Y%m%d_%H%M%S}.csv"
-        with open(path, "w", newline="") as fh:
-            w = csv.writer(fh)
-            w.writerow(["id", "artist", "title", "album", "tier1", "tier2", "tier3",
-                        "confidence", "why", "tier1_moved_from"])
-            for cid, r in sorted(results.items(), key=lambda kv: (kv[1]["tier1"], kv[1]["tier2"])):
-                t = tracks[cid]
-                w.writerow([cid, t["artist"], t["title"], t["album"], r["tier1"], r["tier2"],
-                            r["tier3"] or "", r["confidence"], r["why"], r["was"] if r["moved"] else ""])
-        print("audit ->", path)
-    cmd_verify(argparse.Namespace(db=args.db))
+def build_tag_columns(con, results, tax, ctx) -> dict:
+    """Insert the Subgenre and Niche columns and their tags in menu order; return {(tier, name): tag id}."""
+    from sqlalchemy import text
+    insert = text("""insert into djmdMyTag (ID,Seq,Name,Attribute,ParentID,UUID,rb_data_status,
+        rb_local_data_status,rb_local_deleted,rb_local_synced,usn,rb_local_usn,created_at,updated_at)
+        values (:id,:seq,:name,:attr,:parent,:uuid,0,0,0,0,null,:usn,:now,:now)""")
+    seq0 = con.execute(text("select max(Seq) from djmdMyTag where ParentID='root'")).scalar()
+    tag_id = {}
+    for offset, col in enumerate(COLUMNS, start=1):
+        col_id = new_id(ctx["used"])
+        con.execute(insert, {"id": col_id, "seq": seq0 + offset, "name": col, "attr": 1, "parent": "root",
+                             "uuid": str(uuid.uuid4()), "usn": next_usn(ctx), "now": ctx["now"]})
+        key = "tier2" if col == "Subgenre" else "tier3"
+        wanted = {r[key] for r in results.values() if r[key]}
+        order = list(dict.fromkeys(v for g in tax["groups"] for v in g[key] if v in wanted))
+        for i, name in enumerate(order + sorted(wanted - set(order)), start=1):
+            tid = new_id(ctx["used"])
+            con.execute(insert, {"id": tid, "seq": i, "name": name, "attr": 0, "parent": col_id,
+                                 "uuid": str(uuid.uuid4()), "usn": next_usn(ctx), "now": ctx["now"]})
+            tag_id[(key, name)] = tid
+    return tag_id
+
+
+def link_tracks(con, results, tag_id, ctx):
+    from sqlalchemy import text
+    insert = text("""insert into djmdSongMyTag (ID,MyTagID,ContentID,TrackNo,UUID,
+        rb_data_status,rb_local_data_status,rb_local_deleted,rb_local_synced,usn,
+        rb_local_usn,created_at,updated_at)
+        values (:id,:tag,:content,0,:id,0,0,0,0,null,:usn,:now,:now)""")
+    for cid, r in results.items():
+        for key in ("tier2", "tier3"):
+            if r[key]:
+                con.execute(insert, {"id": str(uuid.uuid4()), "tag": tag_id[(key, r[key])], "content": cid,
+                                     "usn": next_usn(ctx), "now": ctx["now"]})
+
+
+def remap_genres(con, results, tax, ctx):
+    """Create any missing tier-1 genre row, then point every track's Genre at its family."""
+    from sqlalchemy import text
+    gid = {r[1]: str(r[0]) for r in con.execute(text("select ID, Name from djmdGenre")).fetchall()}
+    for name in tax["tier1"]:
+        if name not in gid:
+            gid[name] = new_id(ctx["used"])
+            con.execute(text("""insert into djmdGenre (ID,Name,UUID,rb_data_status,rb_local_data_status,
+                rb_local_deleted,rb_local_synced,usn,rb_local_usn,created_at,updated_at)
+                values (:id,:name,:uuid,0,0,0,0,null,:usn,:now,:now)"""),
+                {"id": gid[name], "name": name, "uuid": str(uuid.uuid4()), "usn": next_usn(ctx),
+                 "now": ctx["now"]})
+    for cid, r in results.items():
+        con.execute(text("update djmdContent set GenreID=:g, updated_at=:now where ID=:id"),
+                    {"g": gid[r["tier1"]], "id": cid, "now": ctx["now"]})
+
+
+def patch_smartlists(con, tax, now):
+    from sqlalchemy import text
+    rename = {src: fam for src, fam in tax["from"].items() if src != fam}
+    for pid, name, smart in con.execute(text(
+            "select ID,Name,SmartList from djmdPlaylist where SmartList is not null")).fetchall():
+        new_smart = remap_genre_refs(smart, rename)
+        if new_smart != smart:
+            con.execute(text("update djmdPlaylist set SmartList=:s, updated_at=:now where ID=:p"),
+                        {"s": new_smart, "now": now, "p": pid})
+            print(f"  smart playlist {name!r}: genre reference remapped")
+
+
+def write_audit(audit_dir: Path, results, tracks) -> Path:
+    path = audit_dir / f"tag_typology_{datetime.now():%Y%m%d_%H%M%S}.csv"
+    with open(path, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "artist", "title", "album", "tier1", "tier2", "tier3",
+                    "confidence", "why", "tier1_moved_from"])
+        for cid, r in sorted(results.items(), key=lambda kv: (kv[1]["tier1"], kv[1]["tier2"])):
+            t = tracks[cid]
+            w.writerow([cid, t["artist"], t["title"], t["album"], r["tier1"], r["tier2"],
+                        r["tier3"] or "", r["confidence"], r["why"], r["was"] if r["moved"] else ""])
+    return path
 
 
 def cmd_verify(args):
