@@ -22,6 +22,7 @@ import glob
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -57,12 +58,12 @@ def new_id(used: set) -> str:
 
 
 def left_bitshift(x: int, nbit: int = 32) -> int:
-    """Unsigned id -> the signed form rekordbox stores in smart playlist XML."""
-    return int(x - 2 ** nbit)
+    """Unsigned id -> the signed form rekordbox stores in smart playlist XML; low ids stay positive."""
+    return x - 2 ** nbit if x >= 2 ** (nbit - 1) else x
 
 
 def right_bitshift(x: int, nbit: int = 32) -> int:
-    return int(x + 2 ** nbit)
+    return x + 2 ** nbit if x < 0 else x
 
 
 def lastfm_key(name: str) -> str:
@@ -644,11 +645,7 @@ def cmd_apply(args):
         rename = {src: fam for src, fam in tax["from"].items() if src != fam}
         for pid, name, smart in con.execute(text(
                 "select ID,Name,SmartList from djmdPlaylist where SmartList is not null")).fetchall():
-            new_smart = smart
-            for old, new in rename.items():
-                new_smart = new_smart.replace(
-                    f'PropertyName="genre" Operator="1" ValueUnit="" ValueLeft="{old}"',
-                    f'PropertyName="genre" Operator="1" ValueUnit="" ValueLeft="{escape(new)}"')
+            new_smart = remap_genre_refs(smart, rename)
             if new_smart != smart:
                 con.execute(text("update djmdPlaylist set SmartList=:s, updated_at=:now where ID=:p"),
                             {"s": new_smart, "now": now, "p": pid})
@@ -742,43 +739,52 @@ def cmd_verify(args):
 def cmd_rekey(args):
     from sqlalchemy import text
     tables = [t.strip() for t in args.tables.split(",") if t.strip()]
+    unsupported = sorted(set(tables) - REKEY_REFERENCES.keys())
+    if unsupported:
+        sys.exit(f"rekey cannot repoint references for {unsupported}; supported: {sorted(REKEY_REFERENCES)}")
     db = connect(args.db)
     with db.engine.connect() as con:
-        used = used_ids(con)
+        pending = {}
         for table in tables:
             bad = con.execute(text(f"select ID, Name from {table} where ID not glob '[0-9]*'")).fetchall()
-            if not bad:
-                print(f"{table}: nothing to do")
-                continue
-            print(f"{table}: {len(bad)} rows to re-key")
-            if not args.apply:
-                continue
-            now, mapping = stamp(), {old: new_id(used) for old, _ in bad}
-            for old, name in bad:
-                con.execute(text(f"""insert into {table} (ID,Seq,Name,Attribute,ParentID,UUID,
-                    rb_data_status,rb_local_data_status,rb_local_deleted,rb_local_synced,usn,
-                    rb_local_usn,created_at,updated_at)
-                    select :new,Seq,Name,Attribute,ParentID,:uuid,rb_data_status,rb_local_data_status,
-                    rb_local_deleted,rb_local_synced,usn,rb_local_usn,:now,:now from {table} where ID=:old"""),
-                    {"new": mapping[old], "old": old, "uuid": str(uuid.uuid4()), "now": now})
-            con.commit()
-            if table == "djmdMyTag":
-                for old, new in mapping.items():
-                    con.execute(text("update djmdMyTag set ParentID=:new where ParentID=:old"),
-                                {"new": new, "old": old})
-                    con.execute(text("update djmdSongMyTag set MyTagID=:new where MyTagID=:old"),
-                                {"new": new, "old": old})
-            elif table == "djmdGenre":
-                for old, new in mapping.items():
-                    con.execute(text("update djmdContent set GenreID=:new where GenreID=:old"),
-                                {"new": new, "old": old})
-            con.commit()
-            for old in mapping:
-                con.execute(text(f"delete from {table} where ID=:old"), {"old": old})
-            con.commit()
-            print(f"{table}: re-keyed {len(mapping)} rows")
-    if not args.apply:
-        print("dry run; pass --apply to write")
+            print(f"{table}: {len(bad)} rows to re-key" if bad else f"{table}: nothing to do")
+            if bad:
+                pending[table] = bad
+        if not args.apply:
+            print("dry run; pass --apply to write")
+            return
+        if not pending:
+            return
+        require_stopped()
+        print("backup ->", backup("rekey", args.db))
+        used = used_ids(con)
+        for table, bad in pending.items():
+            rekey_table(con, table, bad, used)
+        con.commit()
+        for table, bad in pending.items():
+            print(f"{table}: re-keyed {len(bad)} rows")
+
+
+REKEY_REFERENCES = {
+    "djmdMyTag": (("djmdMyTag", "ParentID"), ("djmdSongMyTag", "MyTagID")),
+    "djmdGenre": (("djmdContent", "GenreID"),),
+}
+
+
+def rekey_table(con, table: str, bad: list, used: set):
+    """Copy each row under a numeric id, repoint its references, drop the old row; caller commits once."""
+    from sqlalchemy import text
+    fresh = {"ID": ":new", "UUID": ":uuid", "created_at": ":now", "updated_at": ":now"}
+    columns = [row[1] for row in con.execute(text(f"pragma table_info({table})"))]
+    values = ",".join(fresh.get(column, column) for column in columns)
+    insert = text(f"insert into {table} ({','.join(columns)}) select {values} from {table} where ID=:old")
+    now, mapping = stamp(), {old: new_id(used) for old, _ in bad}
+    for old, new in mapping.items():
+        con.execute(insert, {"new": new, "old": old, "uuid": str(uuid.uuid4()), "now": now})
+        for ref_table, ref_column in REKEY_REFERENCES[table]:
+            con.execute(text(f"update {ref_table} set {ref_column}=:new where {ref_column}=:old"),
+                        {"new": new, "old": old})
+        con.execute(text(f"delete from {table} where ID=:old"), {"old": old})
 
 
 def cmd_smartlist(args):
@@ -803,7 +809,8 @@ def cmd_smartlist(args):
             sl.add_condition(Property.MYTAG, Operator.CONTAINS, str(left_bitshift(int(tags[name]))))
         for name in args.not_tag:
             sl.add_condition(Property.MYTAG, Operator.NOT_CONTAINS, str(left_bitshift(int(tags[name]))))
-        xml = sl.to_xml()
+        # pyrekordbox shifts every playlist id; rekordbox leaves ids below 2**31 positive
+        xml = re.sub(r'Id="-?\d+"', f'Id="{left_bitshift(int(pid))}"', sl.to_xml(), count=1)
         back = SmartList()
         back.parse(xml)
         matched = {r[0] for r in con.execute(select(DjmdContent.ID).where(back.filter_clause())).fetchall()}
@@ -825,8 +832,18 @@ def cmd_smartlist(args):
 
 
 def escape(value: str) -> str:
+    """XML-escape a value for a double-quoted attribute."""
     from xml.sax.saxutils import escape as _escape
-    return _escape(value)
+    return _escape(value, {'"': "&quot;"})
+
+
+def remap_genre_refs(smart: str, rename: dict) -> str:
+    """Rewrite genre conditions naming an old genre, under any operator, matching the escaped XML."""
+    for old, new in rename.items():
+        pattern = r'(PropertyName="genre"[^>]*?ValueLeft=")' + re.escape(escape(old)) + '"'
+        replacement = escape(new)
+        smart = re.sub(pattern, lambda m: m.group(1) + replacement + '"', smart)
+    return smart
 
 
 def main(argv=None):

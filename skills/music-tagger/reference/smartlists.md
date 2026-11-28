@@ -11,7 +11,7 @@ A smart playlist is a normal `djmdPlaylist` row with `Attribute=4` and its rules
 </NODE>
 ```
 
-- `Id` is the playlist id as a signed 32-bit value: `left_bitshift(id) = id - 2**32`. For playlist `3311044921` that is `-983922375`.
+- `Id` is the playlist id as a signed 32-bit value: ids at or above `2**31` are stored as `id - 2**32` (playlist `3311044921` → `-983922375`), lower ids stay as they are (`498487854` → `498487854`). `rbtag.left_bitshift` does this; pyrekordbox's `to_xml` shifts every id, so `rbtag.py smartlist` rewrites `Id` after building the XML.
 - `LogicalOperator`: `1` all conditions, `2` any condition — one operator for the whole node, and nesting is not part of the format, so a filter that mixes AND with OR has to be re-expressed.
 - `AutomaticUpdate` is preserved from the existing row.
 - Values are XML-escaped. A raw `&` in `ValueLeft` makes the document unparseable and the playlist silently matches nothing — this is the failure that looks exactly like "the playlist is empty".
@@ -22,26 +22,29 @@ Operators: `1` equal, `2` not equal, `3` greater, `4` less, `5` in range, `6` in
 
 Properties: `artist`, `album`, `albumArtist`, `originalArtist`, `bpm`, `grouping`, `comments`, `producer`, `stockDate`, `dateCreated`, `counter`, `fileName`, `genre`, `key`, `label`, `mixName`, `myTag`, `rating`, `dateReleased`, `remixedBy`, `duration`, `name`, `year`.
 
-`myTag` accepts only `contains` / `not contains`, and its `ValueLeft` is the tag id as a signed 32-bit value, the same `left_bitshift` encoding as `Id`. `contains` means "this track carries this tag" — membership, not substring — so a tag named `Hard / Industrial Trance` is untouched by a `not contains` on `Hard Trance`.
+`myTag` accepts only `contains` / `not contains`, and its `ValueLeft` is the tag id as a signed 32-bit value, the same encoding as `Id`. `contains` means "this track carries this tag" — membership, not substring — so a tag named `Hard / Industrial Trance` is untouched by a `not contains` on `Hard Trance`.
 
 ## Build it through pyrekordbox
 
 Constructing the XML by hand is how the escaping bug happens. Build it with the shipped handler, which escapes for you, then verify by parsing it back and evaluating it against the library:
 
 ```python
-from pyrekordbox.db6.smartlist import SmartList, LogicalOperator, Property, Operator, left_bitshift
+import re
+from pyrekordbox.masterdb.smartlist import SmartList, LogicalOperator, Property, Operator
+from rbtag import left_bitshift                   # rekordbox's encoding: only ids >= 2**31 go negative
 
 sl = SmartList(logical_operator=LogicalOperator.ALL)
-sl.playlist_id = playlist_id                      # to_xml applies left_bitshift to Id
+sl.playlist_id = playlist_id
 sl.add_condition(Property.GENRE, Operator.EQUAL, 'Trance & Psy')
 sl.add_condition(Property.MYTAG, Operator.NOT_CONTAINS, str(left_bitshift(int(tag_id))))
-xml = sl.to_xml()
+# to_xml shifts every Id, which is wrong below 2**31: write rekordbox's encoding back
+xml = re.sub(r'Id="-?\d+"', f'Id="{left_bitshift(int(playlist_id))}"', sl.to_xml(), count=1)
 
-back = SmartList(); back.parse(xml)               # round-trip check
+back = SmartList(); back.parse(xml)               # conditions check; back.playlist_id is wrong below 2**31
 rows = con.execute(select(DjmdContent.ID).where(back.filter_clause())).fetchall()
 ```
 
-`filter_clause()` is pyrekordbox's reading of the same semantics the app uses, so the count it returns is the count the playlist should show. `rbtag.py smartlist --playlist <name> [--apply]` does this, printing the match count and a sample.
+`filter_clause()` is pyrekordbox's reading of the same semantics the app uses, so the count it returns is the count the playlist should show. `rbtag.py smartlist --playlist <name> [--apply]` does this, printing the new XML, the match count and the XML it replaces.
 
 ## Worked example — `PsyTrance`
 

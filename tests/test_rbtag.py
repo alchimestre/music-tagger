@@ -58,12 +58,32 @@ class TestIdsAndEncoding(unittest.TestCase):
 
     def test_bitshift_round_trip(self):
         # rekordbox stores unsigned tag/playlist ids as signed 32-bit values in smart playlists
-        for value in (3311044921, 1601472755, 1733455448):
+        for value in (3311044921, 1601472755, 1733455448, 184006190, 2**31):
             self.assertEqual(rbtag.right_bitshift(rbtag.left_bitshift(value)), value)
         self.assertEqual(rbtag.left_bitshift(3311044921), -983922375)
 
-    def test_escape_ampersand(self):
+    def test_bitshift_keeps_low_ids_positive(self):
+        # observed in a real library: playlist 498487854 stores Id="498487854"
+        self.assertEqual(rbtag.left_bitshift(498487854), 498487854)
+        self.assertEqual(rbtag.left_bitshift(2**31), -(2**31))
+
+    def test_escape_ampersand_and_quote(self):
         self.assertEqual(rbtag.escape("Trance & Psy"), "Trance &amp; Psy")
+        self.assertEqual(rbtag.escape('12" Mix'), "12&quot; Mix")
+
+    def test_remap_genre_refs_matches_escaped_names_under_any_operator(self):
+        smart = ('<NODE Id="1"><CONDITION PropertyName="genre" Operator="1" ValueUnit="" '
+                 'ValueLeft="Drum &amp; Bass" ValueRight=""/><CONDITION PropertyName="genre" '
+                 'Operator="2" ValueUnit="" ValueLeft="Drum &amp; Bass" ValueRight=""/>'
+                 '<CONDITION PropertyName="artist" Operator="1" ValueUnit="" '
+                 'ValueLeft="Drum &amp; Bass" ValueRight=""/></NODE>')
+        out = rbtag.remap_genre_refs(smart, {"Drum & Bass": "Bass & Breaks"})
+        self.assertEqual(out.count('ValueLeft="Bass &amp; Breaks"'), 2)
+        self.assertIn('PropertyName="artist" Operator="1" ValueUnit="" ValueLeft="Drum &amp; Bass"', out)
+
+    def test_remap_genre_refs_leaves_prefix_names_alone(self):
+        smart = '<CONDITION PropertyName="genre" Operator="1" ValueUnit="" ValueLeft="House Music" ValueRight=""/>'
+        self.assertEqual(rbtag.remap_genre_refs(smart, {"House": "Electronic"}), smart)
 
 
 class TestTaxonomy(unittest.TestCase):
@@ -173,10 +193,6 @@ class TestNormalisation(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestLastfmTags(unittest.TestCase):
     def test_parse_top_tags_sorts_and_caps(self):
         payload = {"toptags": {"tag": [
@@ -280,3 +296,47 @@ class TestLastfmTags(unittest.TestCase):
         menu, tier3 = rbtag.slice_menu(tax, rbtag.UNMAPPED)
         self.assertEqual(set(menu), {"A", "C"})
         self.assertEqual(set(tier3), {"B", "D"})
+
+
+try:
+    import sqlalchemy
+except ImportError:
+    sqlalchemy = None
+
+
+@unittest.skipUnless(sqlalchemy, "sqlalchemy not installed")
+class TestRekeyTable(unittest.TestCase):
+    GENRE_COLUMNS = ("ID", "Name", "UUID", "rb_data_status", "rb_local_data_status", "rb_local_deleted",
+                     "rb_local_synced", "usn", "rb_local_usn", "created_at", "updated_at")
+
+    def setUp(self):
+        self.engine = sqlalchemy.create_engine("sqlite://")
+        with self.engine.begin() as con:
+            con.exec_driver_sql(f"create table djmdGenre ({','.join(self.GENRE_COLUMNS)})")
+            con.exec_driver_sql("create table djmdContent (ID, GenreID)")
+            con.exec_driver_sql("insert into djmdGenre (ID, Name, UUID) values ('a-uuid', 'House', 'u')")
+            con.exec_driver_sql("insert into djmdContent values ('1', 'a-uuid')")
+
+    def rows(self, sql):
+        with self.engine.connect() as con:
+            return con.exec_driver_sql(sql).fetchall()
+
+    def test_rekeys_genre_and_repoints_tracks(self):
+        with self.engine.connect() as con:
+            rbtag.rekey_table(con, "djmdGenre", [("a-uuid", "House")], set())
+            con.commit()
+        [(new_id, name)] = self.rows("select ID, Name from djmdGenre")
+        self.assertTrue(new_id.isdigit())
+        self.assertEqual(name, "House")
+        self.assertEqual(self.rows("select GenreID from djmdContent"), [(new_id,)])
+
+    def test_failure_midway_leaves_library_unchanged(self):
+        with self.engine.connect() as con:
+            con.exec_driver_sql("drop table djmdContent")
+            with self.assertRaises(sqlalchemy.exc.OperationalError):
+                rbtag.rekey_table(con, "djmdGenre", [("a-uuid", "House")], set())
+        self.assertEqual(self.rows("select ID from djmdGenre"), [("a-uuid",)])
+
+
+if __name__ == "__main__":
+    unittest.main()

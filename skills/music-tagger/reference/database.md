@@ -14,7 +14,7 @@
 | Entity | `djmdContent`, `djmdArtist`, `djmdAlbum`, `djmdLabel`, `djmdGenre`, `djmdPlaylist`, `djmdMyTag` | decimal string, random uint32 (rekordbox's own values run ~1e8-4.2e9) |
 | Link | `djmdSongPlaylist`, `djmdSongMyTag` | UUID string |
 
-The app resolves entity rows by numeric key. A UUID-keyed entity row is fully readable through SQL while the app renders the referring field blank (genre column empty on those tracks, tags absent from the panel, a smart playlist filtering that name matching nothing). Generate keys with `rbtag.new_id()`; repair existing ones with `rbtag.py rekey`.
+The app resolves entity rows by numeric key. A UUID-keyed entity row is fully readable through SQL while the app renders the referring field blank (genre column empty on those tracks, tags absent from the panel, a smart playlist filtering that name matching nothing). Generate keys with `rbtag.new_id()`; repair existing ones with `rbtag.py rekey`, which refuses while rekordbox runs, backs up first, and re-keys every table in one transaction.
 
 ## Row bookkeeping
 
@@ -48,7 +48,7 @@ values (:id,:seq,:name,:attr,:parent,:uuid,0,0,0,0,null,:usn,:now,:now)
 4. Insert one `djmdSongMyTag` link per column per track (`MyTagID`, `ContentID`, `TrackNo=0`).
 5. Remap the genre field: create any missing tier-1 `djmdGenre` row (numeric key), then
    `update djmdContent set GenreID=:new, updated_at=:now where GenreID=:old`.
-6. Patch smart playlists that filter a renamed genre name — `SmartList` stores the name as text, and the replacement must be XML-escaped (`&` → `&amp;`). See `smartlists.md`.
+6. Patch smart playlists that filter a renamed genre name, under any operator — `SmartList` stores the name as XML-escaped text, so both the name searched for and the replacement are escaped (`&` → `&amp;`, `"` → `&quot;`). See `smartlists.md`.
 7. Drop genre rows nothing references any more, *after* the remap, and only those:
 
 ```sql
