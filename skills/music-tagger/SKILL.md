@@ -58,9 +58,9 @@ Completion: every live track id has exactly one verdict, all names validate agai
 
 ## 4. Apply
 
-`rbtag.py apply --taxonomy taxonomy.json --verdicts out/` — dry run by default; `--apply` writes.
+`rbtag.py apply --taxonomy taxonomy.json --tracks work/tracks.json --verdicts out/` — dry run by default; `--apply` writes.
 
-The script stops nothing: quit rekordbox first and say so, because the app rewrites `master.db` from memory on exit. It then takes the backup, rebuilds the two My Tag columns, inserts the tag links, remaps the `Genre` field to the tier-1 families, drops genre rows left unreferenced, patches smart playlists that filter a renamed genre name, and writes the per-track audit CSV next to the backups.
+Quit rekordbox first and say so, because the app rewrites `master.db` from memory on exit; `--apply` refuses while it runs. It then takes the backup, rebuilds the two My Tag columns, inserts the tag links, remaps the `Genre` field to the tier-1 families, drops genre rows left unreferenced, patches smart playlists that filter a renamed genre name, and writes the per-track audit CSV next to the backups.
 
 Completion: the post-write checks report the expected counts, tags-per-track 2-3, one tag per column, and zero dangling references.
 
@@ -76,4 +76,4 @@ The agent cannot photograph the app: DB-level checks plus a human glance at the 
 - `reference/database.md` — schema notes, insert templates, write order, orphan cleanup, backup layout, guarded fields.
 - `reference/smartlists.md` — smart playlist XML, the operator/property vocabulary, how tag conditions encode, escaping.
 - `reference/delegation.md` — slice and verdict schemas, subagent task template, normalisation rules.
-- `taxonomy.json` — the shipped vocabulary: 15 families, 107 subgenre candidates, 133 niche candidates.
+- `taxonomy.json` — the shipped vocabulary: 15 families, 105 subgenre candidates, 136 niche candidates.

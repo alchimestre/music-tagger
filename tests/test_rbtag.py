@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/music-tagger/scripts"))
 import rbtag  # noqa: E402
@@ -51,10 +52,11 @@ class TestIdsAndEncoding(unittest.TestCase):
             self.assertTrue(i.isdigit())
             self.assertLessEqual(int(i), 4_200_000_000)
 
-    def test_new_id_avoids_existing(self):
-        used = {str(n) for n in range(100_000_000, 100_000_050)}
-        for _ in range(20):
-            self.assertNotIn(rbtag.new_id(used), range(100_000_000, 100_000_050))
+    def test_new_id_skips_a_used_id(self):
+        used = {"100000000"}
+        with mock.patch.object(rbtag.random, "randint", side_effect=[100_000_000, 100_000_001]):
+            self.assertEqual(rbtag.new_id(used), "100000001")
+        self.assertIn("100000001", used)
 
     def test_bitshift_round_trip(self):
         # rekordbox stores unsigned tag/playlist ids as signed 32-bit values in smart playlists
@@ -174,7 +176,7 @@ class TestNormalisation(unittest.TestCase):
                "3": verdict(tier2="Hard Techno"), "4": verdict(tier2="Raw / Deep / Hypnotic")}
         out, _, _, fixed = rbtag.normalise_verdicts(raw, tracks, self.tax)
         self.assertEqual(out["4"]["tier2"], "Hard Techno")
-        self.assertGreaterEqual(fixed, 1)
+        self.assertEqual(fixed, 1)
 
     def test_moving_family_keeps_the_target_wording_without_warning(self):
         tracks = {"1": track("1", genre="World")}

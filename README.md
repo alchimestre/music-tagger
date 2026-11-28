@@ -45,7 +45,7 @@ to the library, and writes a per-track audit CSV (tier1/tier2/tier3, confidence,
 ```
 skills/music-tagger/
   SKILL.md                 the procedure: survey -> design -> classify -> apply -> verify
-  taxonomy.json            the vocabulary: 15 families, 106 subgenres, 133 niche candidates
+  taxonomy.json            the vocabulary: 15 families, 105 subgenres, 136 niche candidates
   reference/database.md    schema notes, insert templates, write order, state checks
   reference/smartlists.md  smart playlist XML, myTag encoding, escaping, worked example
   reference/delegation.md  slice and verdict schemas, the classifier task template
