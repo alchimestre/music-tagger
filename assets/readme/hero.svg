@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" role="img" aria-labelledby="title desc">
+  <title id="title">music-tagger</title>
+  <desc id="desc">Five tracks whose rekordbox Genre field is messy or inconsistent become a three-tier typology: a genre family, a subgenre and an optional niche.</desc>
+  <rect width="1200" height="560" rx="20" fill="#0e1014"/>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <text x="56" y="62" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" letter-spacing="2" fill="#8b929c">REKORDBOX · AGENT SKILL + CLI</text>
+    <text x="56" y="122" font-size="56" font-weight="700" fill="#f1efe9">music-tagger</text>
+    <text x="56" y="162" font-size="24" fill="#b9bec6">One genre field, rewritten as genre · subgenre · niche, inside your library.</text>
+
+    <rect x="40" y="200" width="1120" height="320" rx="14" fill="#15181d" stroke="#262b33"/>
+
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" letter-spacing="1.5">
+      <text x="64" y="236" fill="#8b929c">BEFORE · GENRE</text>
+      <text x="464" y="236" fill="#4ea3ff">GENRE</text>
+      <text x="656" y="236" fill="#f2b84b">MY TAG · SUBGENRE</text>
+      <text x="934" y="236" fill="#c99bff">MY TAG · NICHE</text>
+    </g>
+    <line x1="56" y1="254" x2="1144" y2="254" stroke="#2a2f37"/>
+    <line x1="400" y1="214" x2="400" y2="506" stroke="#2a2f37"/>
+
+    <g font-size="21">
+      <g transform="translate(0,292)">
+        <text x="64" fill="#8b929c">Techno (Raw / Deep / Hypnotic)</text>
+        <text x="464" fill="#f1efe9">Techno</text>
+        <text x="656" fill="#f1efe9">Raw / Deep / Hypnotic</text>
+        <text x="934" fill="#f1efe9">Hypnotic Tool</text>
+      </g>
+      <g transform="translate(0,344)">
+        <text x="64" fill="#8b929c">WOR</text>
+        <text x="464" fill="#f1efe9">World</text>
+        <text x="656" fill="#f1efe9">Maghreb &amp; Mashriq</text>
+        <text x="934" fill="#f1efe9">Raï</text>
+      </g>
+      <g transform="translate(0,396)">
+        <text x="64" fill="#8b929c">Psychedelic</text>
+        <text x="464" fill="#f1efe9">Trance &amp; Psy</text>
+        <text x="656" fill="#f1efe9">Forest / Dark Psy</text>
+        <text x="934" fill="#f1efe9">Twisted / Acid Psy</text>
+      </g>
+      <g transform="translate(0,448)">
+        <text x="64" fill="#8b929c">Rap/Hip Hop</text>
+        <text x="464" fill="#f1efe9">Hip Hop</text>
+        <text x="656" fill="#f1efe9">Boom Bap / Conscious</text>
+        <text x="934" fill="#5d636c">—</text>
+      </g>
+      <g transform="translate(0,500)">
+        <text x="64" fill="#8b929c">Folk Francia</text>
+        <text x="464" fill="#f1efe9">Folk &amp; Roots</text>
+        <text x="656" fill="#f1efe9">Occitan &amp; French Folk</text>
+        <text x="934" fill="#f1efe9">Cabrette / Bal</text>
+      </g>
+    </g>
+
+    <g stroke="#2a2f37">
+      <line x1="56" y1="318" x2="1144" y2="318"/>
+      <line x1="56" y1="370" x2="1144" y2="370"/>
+      <line x1="56" y1="422" x2="1144" y2="422"/>
+      <line x1="56" y1="474" x2="1144" y2="474"/>
+    </g>
+    <g fill="#4ea3ff">
+      <path d="M414 280 l14 6 l-14 6 z"/>
+      <path d="M414 332 l14 6 l-14 6 z"/>
+      <path d="M414 384 l14 6 l-14 6 z"/>
+      <path d="M414 436 l14 6 l-14 6 z"/>
+      <path d="M414 488 l14 6 l-14 6 z"/>
+    </g>
+  </g>
+</svg>
